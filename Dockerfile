@@ -1,4 +1,4 @@
-FROM golang:1.26.10-alpine AS build
+FROM golang:1.27.5-alpine@sha256:373193bcdbf03ded14f4fce730caddd5fd877bebf719d7829c50a75589e45c8d AS build
 
 RUN apk update && apk add --no-cache git build-base libjpeg-turbo-dev libwebp-dev
 
@@ -15,7 +15,7 @@ RUN go mod download
 COPY . .
 
 ARG VERSION
-RUN CGO_ENABLED=1 go build -ldflags "-X main.version=${VERSION:-$(cat VERSION)}" -o server ./cmd/evolution-go
+RUN CGO_ENABLED=1 go build -mod=readonly -ldflags "-X main.version=${VERSION:-$(cat VERSION)}" -o server ./cmd/evolution-go
 
 FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS final
 
