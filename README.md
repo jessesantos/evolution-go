@@ -56,16 +56,17 @@ Evolution Go is one of the messaging engines maintained by Evolution Foundation.
 ### Docker (recommended)
 
 ```bash
-git clone https://github.com/evolution-foundation/evolution-go.git
+git clone https://github.com/jessesantos/evolution-go.git
 cd evolution-go
-make docker-build
-make docker-run
+bash docker/local/up.sh
 ```
+
+See [Docker local and webhook validation](./docs/docker-local.md) for port, credentials, and the isolated integration tests.
 
 ### Local development
 
 ```bash
-git clone https://github.com/evolution-foundation/evolution-go.git
+git clone https://github.com/jessesantos/evolution-go.git
 cd evolution-go
 
 # Setup, configure and run
@@ -103,6 +104,7 @@ LOGTYPE=console
 # AMQP_URL=amqp://guest:guest@localhost:5672/
 # NATS_URL=nats://localhost:4222
 # WEBHOOK_URL=https://your-webhook-url.com/webhook
+# WEBHOOK_DESTINATIONS_FILE=/path/to/operator-managed/webhook-destinations.json
 # MINIO_ENABLED=true
 # MINIO_ENDPOINT=localhost:9000
 # MINIO_ACCESS_KEY=minioadmin

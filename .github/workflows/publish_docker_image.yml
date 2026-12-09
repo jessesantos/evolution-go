@@ -1,61 +1,185 @@
-name: Build and Publish Docker Image
+# Publicação manual da imagem do fork Acelera em GHCR.
+# Não roda em push de main nem em pull request: somente workflow_dispatch.
+# Fluxo: gates Go -> build por digest -> SBOM -> scan por digest -> promoção manual da tag.
+
+name: Publish image to GHCR (manual)
 
 on:
-  push:
-    branches:
-      - main
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Tag imutável a publicar (ex.: 0.7.3-acelera.1). 'latest' é recusado."
+        required: true
+        type: string
+      publish:
+        description: "Promover o digest escaneado para a tag informada no GHCR"
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-ghcr-${{ inputs.version }}
+  cancel-in-progress: false
+
+env:
+  GOFLAGS: -mod=readonly
+  CGO_ENABLED: "1"
+  REGISTRY: ghcr.io
+  IMAGE_REPOSITORY: evolution-go
 
 jobs:
-  build_deploy:
-    name: Build and Deploy
+  go-gates:
+    name: Go gates (amd64, escopado)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Vet (áreas alteradas)
+        run: go vet ./cmd/evolution-go ./pkg/config ./pkg/events/webhook ./pkg/middleware
+      - name: Race tests (áreas alteradas)
+        run: go test -race -count=1 ./pkg/config ./pkg/events/webhook ./pkg/middleware ./pkg/whatsmeow/service ./pkg/instance/service ./pkg/sendMessage/service
+      - name: Contrato do webhook em Docker
+        run: bash tests/local/webhook-smoke.sh
+
+  publish:
+    name: Build, SBOM, scan e promoção manual
+    needs: go-gates
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
+      - uses: actions/checkout@v4
 
-      - name: Read version
-        id: version
-        run: echo "version=$(cat VERSION 2>/dev/null || echo '0.0.0')" >> $GITHUB_OUTPUT
+      - name: Validar versão de entrada
+        env:
+          VERSION_INPUT: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ "$VERSION_INPUT" == "latest" || ! "$VERSION_INPUT" =~ ^[0-9A-Za-z][0-9A-Za-z._-]{0,127}$ ]]; then
+            echo "versão inválida: '$VERSION_INPUT' (recuse latest; use [0-9A-Za-z][0-9A-Za-z._-]*)" >&2
+            exit 1
+          fi
 
-      - name: Docker meta
-        id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: evoapicloud/evolution-go
-          tags: |
-            type=raw,value=${{ steps.version.outputs.version }}
-            type=raw,value=latest,enable=${{ !contains(steps.version.outputs.version, '-beta') }}
+      - name: Resolver namespace GHCR controlado
+        id: image
+        env:
+          NAMESPACE: ${{ vars.GHCR_NAMESPACE || github.repository_owner }}
+        run: |
+          set -euo pipefail
+          namespace="$(printf '%s' "$NAMESPACE" | tr '[:upper:]' '[:lower:]')"
+          [[ "$namespace" =~ ^[a-z0-9]+([_-][a-z0-9]+)*$ ]]
+          echo "ref=${REGISTRY}/${namespace}/${IMAGE_REPOSITORY}" >> "$GITHUB_OUTPUT"
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Login to Docker Hub
+      - name: Login no GHCR
+        if: ${{ inputs.publish }}
         uses: docker/login-action@v3
         with:
-          username: ${{ secrets.DOCKER_USERNAME }}
-          password: ${{ secrets.DOCKER_PASSWORD }}
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push
-        id: docker_build
-        uses: docker/build-push-action@v5
+      - name: Verificar que a tag não existe no GHCR
+        if: ${{ inputs.publish }}
+        env:
+          TAGGED_IMAGE: ${{ steps.image.outputs.ref }}:${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if result=$(docker buildx imagetools inspect "$TAGGED_IMAGE" 2>&1); then
+            echo "A tag já existe; escolha outra versão." >&2
+            exit 1
+          fi
+          if ! grep -Eiq 'not found|manifest unknown' <<< "$result"; then
+            printf '%s\n' "$result" >&2
+            exit 1
+          fi
+
+      - name: Build local sem publicação
+        if: ${{ !inputs.publish }}
+        uses: docker/build-push-action@v6
         with:
           context: .
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          platforms: linux/amd64
+          load: true
+          tags: evolution-go-fork:validation
+          build-args: VERSION=${{ inputs.version }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
-          build-args: |
-            VERSION=${{ steps.version.outputs.version }}
 
-      - name: Image digest
-        run: echo ${{ steps.docker_build.outputs.digest }}
+      - name: Build e push por digest (sem tag)
+        if: ${{ inputs.publish }}
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          outputs: type=image,name=${{ steps.image.outputs.ref }},push-by-digest=true,name-canonical=true,push=true
+          build-args: |
+            VERSION=${{ inputs.version }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ inputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Selecionar artefato para verificação
+        id: artifact
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          IMAGE: ${{ steps.image.outputs.ref }}
+        run: |
+          set -euo pipefail
+          if [[ "${{ inputs.publish }}" != "true" ]]; then
+            echo "image=evolution-go-fork:validation" >> "$GITHUB_OUTPUT"
+            docker image inspect evolution-go-fork:validation --format 'Imagem local: {{.Id}}' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [[ -z "$DIGEST" ]]; then
+            echo "digest vazio; nada foi publicado" >&2
+            exit 1
+          fi
+          echo "image=${IMAGE}@${DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "### Imagem candidata: \`${IMAGE}@${DIGEST}\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: SBOM do artefato verificado
+        uses: anchore/sbom-action@v0
+        with:
+          image: ${{ steps.artifact.outputs.image }}
+          artifact-name: sbom-${{ inputs.version }}.spdx.json
+          output-file: sbom-${{ inputs.version }}.spdx.json
+          upload-artifact: true
+
+      - name: Scan de vulnerabilidades do mesmo artefato
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ steps.artifact.outputs.image }}
+          format: table
+          exit-code: "1"
+          severity: CRITICAL,HIGH
+          vuln-type: os,library
+
+      - name: Promover tag (somente manual)
+        if: ${{ inputs.publish }}
+        env:
+          IMAGE: ${{ steps.image.outputs.ref }}
+          DIGEST_IMAGE: ${{ steps.artifact.outputs.image }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          docker buildx imagetools create --tag "${IMAGE}:${VERSION}" "${DIGEST_IMAGE}"
+          echo "### Publicado: \`${IMAGE}:${VERSION}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Digest: \`${DIGEST_IMAGE##*@}\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Resumo sem promoção
+        if: ${{ !inputs.publish }}
+        run: |
+          echo "publish=false: imagem verificada localmente no runner, sem push ao registry." >> "$GITHUB_STEP_SUMMARY"

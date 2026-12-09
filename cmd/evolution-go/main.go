@@ -129,7 +129,15 @@ func setupRouter(db *gorm.DB, authDB *sql.DB, sqliteDB *sql.DB, config *config.C
 		)
 	}
 
-	webhookProducer := webhook_producer.NewWebhookProducer(config.WebhookUrl, loggerWrapper)
+	webhookProducer, webhookErr := webhook_producer.NewWebhookProducer(
+		config.WebhookUrl,
+		os.Getenv("WEBHOOK_DESTINATIONS_FILE"),
+		os.Getenv("WEBHOOK_CA_FILE"),
+		loggerWrapper,
+	)
+	if webhookErr != nil {
+		log.Fatalf("invalid webhook configuration: %v", webhookErr)
+	}
 	websocketProducer := websocket_producer.NewWebsocketProducer(loggerWrapper)
 
 	// Cria filas globais se o RabbitMQ global estiver habilitado

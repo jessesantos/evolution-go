@@ -1,0 +1,12 @@
+# Optional: `docker compose --env-file docker/local/.env -f compose.yaml -f docker/local/compose.webhook.yaml up -d`.
+# Keep the operator-managed file outside the worktree and restrict its permissions.
+services:
+  evolution-go:
+    environment:
+      WEBHOOK_URL: ${EVOGO_WEBHOOK_GLOBAL_URL:-}
+      WEBHOOK_DESTINATIONS_FILE: /run/secrets/webhook_destinations
+    secrets:
+      - webhook_destinations
+secrets:
+  webhook_destinations:
+    file: ${EVOGO_WEBHOOK_DESTINATIONS_CONFIG:?set the path to the approved webhook destinations file}

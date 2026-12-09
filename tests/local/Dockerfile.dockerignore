@@ -1,0 +1,8 @@
+**
+!go.mod
+!go.sum
+!pkg/
+!pkg/**
+!tests/
+!tests/local/
+!tests/local/webhook_test.go
