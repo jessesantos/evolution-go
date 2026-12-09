@@ -1,0 +1,101 @@
+# Stack local do fork Acelera do Evolution GO.
+#
+# Uso:
+#   bash docker/local/up.sh
+#
+# Nenhum segredo tem valor padrão: tudo vem de docker/local/.env, que fica
+# fora do git. O app não conecta instâncias no perfil padrão, não usa licença
+# real e só está na rede interna. A entrada HTTP é publicada por um proxy.
+
+name: evolution-go-fork-local
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD em docker/local/.env}
+      POSTGRES_DB: postgres
+      EVOGO_AUTH_DB_PASSWORD: ${EVOGO_AUTH_DB_PASSWORD:?defina EVOGO_AUTH_DB_PASSWORD em docker/local/.env}
+      EVOGO_USERS_DB_PASSWORD: ${EVOGO_USERS_DB_PASSWORD:?defina EVOGO_USERS_DB_PASSWORD em docker/local/.env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/local/init-db.sql:/docker-entrypoint-initdb.d/10-init-db.sql:ro
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  evolution-go:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: evolution-go-fork-local:dev
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      SERVER_PORT: "14000"
+      CLIENT_NAME: evolution
+      GLOBAL_API_KEY: ${EVOGO_GLOBAL_API_KEY:?defina EVOGO_GLOBAL_API_KEY em docker/local/.env}
+      POSTGRES_AUTH_DB: "postgresql://evogo_auth:${EVOGO_AUTH_DB_PASSWORD:?defina EVOGO_AUTH_DB_PASSWORD em docker/local/.env}@postgres:5432/evogo_auth?sslmode=disable"
+      POSTGRES_USERS_DB: "postgresql://evogo_users:${EVOGO_USERS_DB_PASSWORD:?defina EVOGO_USERS_DB_PASSWORD em docker/local/.env}@postgres:5432/evogo_users?sslmode=disable"
+      DATABASE_SAVE_MESSAGES: "false"
+      CONNECT_ON_STARTUP: "false"
+      WEBHOOK_FILES: "true"
+      LOGTYPE: console
+      LOG_DIRECTORY: /app/logs
+      OS_NAME: Evolution GO
+    volumes:
+      - evolution_data:/app/dbdata
+      - evolution_logs:/app/logs
+    networks:
+      - backend
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:14000/server/ok"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
+  ingress:
+    image: nginx:stable-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
+    restart: unless-stopped
+    depends_on:
+      evolution-go:
+        condition: service_healthy
+        restart: true
+    ports:
+      - "127.0.0.1:${EVOGO_HTTP_PORT:-14000}:8080"
+    volumes:
+      - ./docker/local/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    networks:
+      - frontend
+      - backend
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/server/ok"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  postgres_data:
+  evolution_data:
+  evolution_logs:
+
+networks:
+  backend:
+    driver: bridge
+    internal: true
+  frontend:
+    driver: bridge

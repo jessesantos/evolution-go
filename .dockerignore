@@ -27,6 +27,11 @@ Dockerfile
 .dockerignore
 docker/
 
+# Local stack and secrets (never in the build context)
+.env
+.env.*
+compose.yaml
+
 # Scripts
 *.sh
 Makefile

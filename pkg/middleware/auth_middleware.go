@@ -31,6 +31,11 @@ func (m middleware) Auth(ctx *gin.Context) {
 		return
 	}
 
+	if requestedID := ctx.Param("instanceId"); requestedID != "" && requestedID != instance.Id {
+		ctx.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "not authorized for this instance"})
+		return
+	}
+
 	ctx.Set("instance", instance)
 
 	ctx.Next()

@@ -1,0 +1,35 @@
+services:
+  receiver:
+    image: denoland/deno:alpine-2.6.10@sha256:bd0ea4a3a33db4df0cb0a1142dae871dc52ec3ee1311c1b0220c7e712fdf8bcc
+    environment:
+      SMOKE_WEBHOOK_SECRET: ${SMOKE_WEBHOOK_SECRET:?run tests/local/webhook-smoke.sh}
+      SMOKE_WEBHOOK_INSTANCE_ID: ${SMOKE_WEBHOOK_INSTANCE_ID:?run tests/local/webhook-smoke.sh}
+    command:
+      - run
+      - --no-prompt
+      - --cached-only
+      - --allow-net=0.0.0.0:8080
+      - '--allow-env=DENO_ENV,NODE_ENV,SMOKE_WEBHOOK_SECRET,SMOKE_WEBHOOK_INSTANCE_ID,SMOKE_WEBHOOK_PREVIOUS_SECRET'
+      - /app/smoke_receiver.ts
+    volumes:
+      - ./integrations/supabase/webhook:/app:ro
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:8080/health']
+      interval: 1s
+      timeout: 1s
+      retries: 15
+    networks: [test]
+  integration:
+    build:
+      context: .
+      dockerfile: tests/local/Dockerfile
+    environment:
+      SMOKE_WEBHOOK_SECRET: ${SMOKE_WEBHOOK_SECRET:?run tests/local/webhook-smoke.sh}
+      SMOKE_WEBHOOK_INSTANCE_ID: ${SMOKE_WEBHOOK_INSTANCE_ID:?run tests/local/webhook-smoke.sh}
+    depends_on:
+      receiver:
+        condition: service_healthy
+    networks: [test]
+networks:
+  test:
+    internal: true
