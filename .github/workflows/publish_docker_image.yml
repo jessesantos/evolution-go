@@ -16,6 +16,10 @@ on:
         required: true
         default: false
         type: boolean
+      source_sha:
+        description: "SHA completo do commit a empacotar; por padrão, usa o commit do workflow."
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -29,6 +33,7 @@ env:
   CGO_ENABLED: "1"
   REGISTRY: ghcr.io
   IMAGE_REPOSITORY: evolution-go
+  SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
 
 jobs:
   go-gates:
@@ -36,6 +41,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_SHA }}
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -56,14 +63,20 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_SHA }}
 
-      - name: Validar versão de entrada
+      - name: Validar versão e commit de origem
         env:
           VERSION_INPUT: ${{ inputs.version }}
         run: |
           set -euo pipefail
           if [[ "$VERSION_INPUT" == "latest" || ! "$VERSION_INPUT" =~ ^[0-9A-Za-z][0-9A-Za-z._-]{0,127}$ ]]; then
             echo "versão inválida: '$VERSION_INPUT' (recuse latest; use [0-9A-Za-z][0-9A-Za-z._-]*)" >&2
+            exit 1
+          fi
+          if [[ ! "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ || "$(git rev-parse HEAD)" != "$SOURCE_SHA" ]]; then
+            echo "o checkout deve corresponder ao SHA completo solicitado" >&2
             exit 1
           fi
 
@@ -127,7 +140,7 @@ jobs:
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.version=${{ inputs.version }}
-            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.revision=${{ env.SOURCE_SHA }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -150,6 +163,12 @@ jobs:
           echo "image=${IMAGE}@${DIGEST}" >> "$GITHUB_OUTPUT"
           echo "### Imagem candidata: \`${IMAGE}@${DIGEST}\`" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Carregar o digest candidato no runner
+        if: ${{ inputs.publish }}
+        env:
+          IMAGE_REF: ${{ steps.artifact.outputs.image }}
+        run: docker pull --platform linux/amd64 "$IMAGE_REF"
+
       - name: SBOM do artefato verificado
         uses: anchore/sbom-action@v0
         with:
@@ -159,13 +178,18 @@ jobs:
           upload-artifact: true
 
       - name: Scan de vulnerabilidades do mesmo artefato
-        uses: aquasecurity/trivy-action@0.28.0
-        with:
-          image-ref: ${{ steps.artifact.outputs.image }}
-          format: table
-          exit-code: "1"
-          severity: CRITICAL,HIGH
-          vuln-type: os,library
+        env:
+          IMAGE_REF: ${{ steps.artifact.outputs.image }}
+        run: |
+          set -euo pipefail
+          archive="$(mktemp "$RUNNER_TEMP/evolution-go-scan.XXXXXX")"
+          trap 'rm -f -- "$archive"' EXIT
+          image_id="$(docker image inspect "$IMAGE_REF" --format '{{.Id}}')"
+          docker image save -o "$archive" "$image_id"
+          docker run --rm -v "$archive:/input/image.tar:ro" \
+            aquasec/trivy:0.69.3@sha256:bcc376de8d77cfe086a917230e818dc9f8528e3c852f7b1aff648949b6258d1c \
+            image --input /input/image.tar --scanners vuln --severity CRITICAL,HIGH \
+            --format table --exit-code 1 --timeout 5m
 
       - name: Promover tag (somente manual)
         if: ${{ inputs.publish }}
